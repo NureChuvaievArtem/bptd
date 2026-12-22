@@ -99,21 +99,22 @@ public class Program
 
     private static void ResolvePaths()
     {
-        string currentDir = Directory.GetCurrentDirectory();
+        string cwd = Directory.GetCurrentDirectory();
         string baseDir = AppContext.BaseDirectory;
 
         string[] clientCandidates = {
-            Path.Combine(currentDir, "lab3", "src", "client"),
-            Path.Combine(currentDir, "..", "client"),
-            Path.Combine(currentDir, "client"),
-            Path.Combine(currentDir, "src", "client"),
+            Path.Combine(cwd, "bptd", "lab3", "src", "client"),
+            Path.Combine(cwd, "lab3", "src", "client"),
+            Path.Combine(cwd, "src", "client"),
+            Path.Combine(cwd, "client"),
+            Path.Combine(cwd, "..", "client"),
             Path.Combine(baseDir, "..", "..", "..", "client"),
             Path.Combine(baseDir, "..", "client")
         };
 
         foreach (var c in clientCandidates)
         {
-            if (Directory.Exists(c))
+            if (File.Exists(Path.Combine(c, "index.html")))
             {
                 _clientFilesPath = Path.GetFullPath(c);
                 break;
@@ -121,10 +122,11 @@ public class Program
         }
 
         string[] sampleCandidates = {
-            Path.Combine(currentDir, "lab3", "src", "samples"),
-            Path.Combine(currentDir, "..", "samples"),
-            Path.Combine(currentDir, "samples"),
-            Path.Combine(currentDir, "src", "samples"),
+            Path.Combine(cwd, "bptd", "lab3", "src", "samples"),
+            Path.Combine(cwd, "lab3", "src", "samples"),
+            Path.Combine(cwd, "src", "samples"),
+            Path.Combine(cwd, "samples"),
+            Path.Combine(cwd, "..", "samples"),
             Path.Combine(baseDir, "..", "..", "..", "samples"),
             Path.Combine(baseDir, "..", "samples")
         };
@@ -145,14 +147,23 @@ public class Program
         Console.WriteLine("  ПРОТОКОЛ ДЕМОНСТРАЦІЙНОГО ТЕСТУВАННЯ ЛАБОРАТОРНОЇ РОБОТИ №3");
         Console.WriteLine("======================================================================\n");
 
-        // 1. Хешування 3 типів файлів для варіантів 16 та 13
-        Console.WriteLine("--- ЕТАП 1: ОБЧИСЛЕННЯ ХЕШ-СУМ ДЛЯ 3-Х ТИПІВ ФАЙЛІВ (2, 4, 8 БІТ) ---");
-        string docPath = Path.Combine(_samplesPath, "sample_document.txt");
-        string codePath = Path.Combine(_samplesPath, "sample_code.cs");
-        string imgPath = Path.Combine(_samplesPath, "sample_image.png");
+        string docPath = File.Exists(Path.Combine(_samplesPath, "document.docx"))
+            ? Path.Combine(_samplesPath, "document.docx")
+            : Path.Combine(_samplesPath, "sample_document.txt");
+        string codePath = File.Exists(Path.Combine(_samplesPath, "source.cs"))
+            ? Path.Combine(_samplesPath, "source.cs")
+            : Path.Combine(_samplesPath, "sample_code.cs");
+        string imgPath = File.Exists(Path.Combine(_samplesPath, "image.png"))
+            ? Path.Combine(_samplesPath, "image.png")
+            : Path.Combine(_samplesPath, "sample_image.png");
+
+        string genDir = Path.Combine(_samplesPath, "generated");
+        Directory.CreateDirectory(genDir);
 
         string[] testFiles = { docPath, codePath, imgPath };
 
+        // 1. Хешування 3 типів файлів
+        Console.WriteLine("--- ЕТАП 1: ОБЧИСЛЕННЯ ХЕШ-СУМ ДЛЯ 3-Х РЕАЛЬНИХ ФАЙЛІВ (2, 4, 8 БІТ) ---");
         foreach (var file in testFiles)
         {
             if (!File.Exists(file))
@@ -163,86 +174,70 @@ public class Program
 
             byte[] data = File.ReadAllBytes(file);
             string type = CollisionEngine.DetectFileType(file).ToString();
-            Console.WriteLine($"\n[Файл: {Path.GetFileName(file)}] (Тип: {type}, Розмір: {data.Length} байт)");
-
+            Console.WriteLine($"[Файл: {Path.GetFileName(file)}] ({type}, {data.Length} байт)");
             foreach (int bits in new[] { 2, 4, 8 })
             {
                 byte digest = CustomHasher.ComputeDigest(data, bits);
                 string bitStr = CustomHasher.DigestToBitString(digest, bits);
-                Console.WriteLine($"  - Хеш ({bits} біт): [ {bitStr} ] (hex: 0x{digest:X2}, dec: {digest})");
+                Console.WriteLine($"  - {bits} біт: [ {bitStr} ] (0x{digest:X2})");
             }
         }
 
-        // 2. Тестування лавинного ефекту (Avalanche Effect)
-        Console.WriteLine("\n--- ЕТАП 2: ДОСЛІДЖЕННЯ ЛАВИННОГО ЕФЕКТУ (>= 30% БІТОВИХ ЗМІН) ---");
-        byte[] docBytes = File.Exists(docPath) ? File.ReadAllBytes(docPath) : Encoding.UTF8.GetBytes("Лабораторна робота №3 БПТД ХНУРЕ");
-        var (avgPct, totalTests, passRate) = CustomHasher.TestAvalancheEffect(docBytes, 8, 200);
-        Console.WriteLine($"Вхідний зразок: {docBytes.Length} байт");
-        Console.WriteLine($"Кількість інверсій одиничних бітів: {totalTests}");
-        Console.WriteLine($"Середній відсоток зміни вихідних бітів: {avgPct:F2}% (Вимога: >= 30%)");
-        Console.WriteLine($"Тестів з виконанням критерію: {passRate:F2}%");
-        if (avgPct >= 30.0)
+        // 2. Повний тест лавинного ефекту (XOR 0xFF для кожного байта)
+        Console.WriteLine("\n--- ЕТАП 2: ПОВНИЙ ТЕСТ ЛАВИННОГО ЕФЕКТУ (УСІ БАЙТИ, XOR 0xFF) ---");
+        foreach (int bits in new[] { 2, 4, 8 })
         {
-            Console.WriteLine("[+] ВЕРИФІКАЦІЯ УСПІШНА: Алгоритм демонструє виражений лавинний ефект!");
-        }
-        else
-        {
-            Console.WriteLine("[-] УВАГА: Лавинний ефект нижче порогового значення 30%.");
-        }
-
-        // 3. Ручний підбір колізії (2 біти)
-        Console.WriteLine("\n--- ЕТАП 3: РУЧНИЙ ПІДБІР КОЛІЗІЇ (2 БІТИ) ---");
-        string manual1 = "ХНУРЕ, кафедра ПІ, БПТД. Чуваєв А. О. (вар. 16)";
-        string manual2 = "ХНУРЕ, кафедра ПІ, БПТД. Світенко С. М. (вар. 13)";
-        byte hashM1 = CustomHasher.ComputeDigest(Encoding.UTF8.GetBytes(manual1), 2);
-        byte hashM2 = CustomHasher.ComputeDigest(Encoding.UTF8.GetBytes(manual2), 2);
-
-        // Якщо не зійшлися заздалегідь, коригуємо суфікс
-        if (hashM1 != hashM2)
-        {
-            for (int pad = 0; pad < 20; pad++)
+            foreach (var file in testFiles)
             {
-                string candidate = manual2 + new string(' ', pad);
-                if (CustomHasher.ComputeDigest(Encoding.UTF8.GetBytes(candidate), 2) == hashM1)
-                {
-                    manual2 = candidate;
-                    hashM2 = hashM1;
-                    break;
-                }
+                if (!File.Exists(file)) continue;
+                byte[] data = File.ReadAllBytes(file);
+                var st = CustomHasher.TestAvalancheFull(data, bits);
+                Console.WriteLine($"  {Path.GetFileName(file),-14} ({bits} біт): тестів={st.Tests,4}, середнє={st.AvgBits:F2} біт ({st.AvgPct:F1}%), min={st.MinPct:F0}%, max={st.MaxPct:F0}%, >=30%: {st.AtLeast30Count}/{st.Tests} ({st.AtLeast30Pct:F1}%)");
             }
         }
 
-        Console.WriteLine($"Текст 1: \"{manual1}\"");
-        Console.WriteLine($"  Хеш (2 біти): [{CustomHasher.DigestToBitString(hashM1, 2)}] (dec: {hashM1})");
-        Console.WriteLine($"Текст 2: \"{manual2}\"");
-        Console.WriteLine($"  Хеш (2 біти): [{CustomHasher.DigestToBitString(hashM2, 2)}] (dec: {hashM2})");
-        Console.WriteLine($"Результат збігу хешів: {(hashM1 == hashM2 ? "КОЛІЗІЯ ЗНАЙДЕНА (TRUE)" : "РІЗНІ ХЕШІ (FALSE)")}");
+        // 3. Перевірка ручних файлових колізій (document2.docx, source2.cs, image2.png)
+        Console.WriteLine("\n--- ЕТАП 3: РУЧНІ КОЛІЗІЇ ДЛЯ РЕАЛЬНИХ ФАЙЛІВ (2 БІТИ) ---");
+        (string orig, string manual)[] manualPairs = {
+            (docPath, Path.Combine(genDir, "document2.docx")),
+            (codePath, Path.Combine(genDir, "source2.cs")),
+            (imgPath, Path.Combine(genDir, "image2.png")),
+        };
+        foreach (var (orig, man) in manualPairs)
+        {
+            if (File.Exists(orig) && File.Exists(man))
+            {
+                var (isCol, h1, h2, msg) = CollisionEngine.VerifyCollision(File.ReadAllBytes(orig), File.ReadAllBytes(man), 2);
+                Console.WriteLine($"  {Path.GetFileName(orig)} vs {Path.GetFileName(man)}: {h1} == {h2} -> [{(isCol ? "OK КОЛІЗІЯ" : "НЕ ЗБІГ")}]");
+            }
+        }
 
-        // 4. Автоматична генерація прихованої колізії (Stealth Collision)
-        Console.WriteLine("\n--- ЕТАП 4: АВТОМАТИЧНА ГЕНЕРАЦІЯ СТЕЛС-КОЛІЗІЇ ДЛЯ 3-Х ТИПІВ ФАЙЛІВ ---");
+        // 4. Автоматична генерація прихованої колізії (Stealth Collision) — 8 біт
+        Console.WriteLine("\n--- ЕТАП 4: АВТОМАТИЧНА СТЕЛС-КОЛІЗІЯ ЧЕРЕЗ МЕТАДАНІ (8 БІТ) ---");
         foreach (var file in testFiles)
         {
             if (!File.Exists(file)) continue;
             byte[] origData = File.ReadAllBytes(file);
             string fName = Path.GetFileName(file);
-            int testBits = 8; // демонструємо на 8 бітах (повний байт)
+            int testBits = 8;
 
             byte origDigest = CustomHasher.ComputeDigest(origData, testBits);
             var (success, collidedBytes, attempts, strategy) = CollisionEngine.GenerateStealthCollision(origData, file, testBits);
 
             if (success)
             {
+                string stem = Path.GetFileNameWithoutExtension(fName);
+                string ext = Path.GetExtension(fName);
+                string outFile = Path.Combine(genDir, $"{stem}.collision{ext}");
+                File.WriteAllBytes(outFile, collidedBytes);
+
                 byte newDigest = CustomHasher.ComputeDigest(collidedBytes, testBits);
                 bool sameHash = (origDigest == newDigest);
                 bool diffBytes = !StructuralComparisons(origData, collidedBytes);
 
-                Console.WriteLine($"[+] Файл: {fName}");
-                Console.WriteLine($"    Стратегія стелсу: {strategy}");
-                Console.WriteLine($"    Кількість спроб:  {attempts}");
-                Console.WriteLine($"    Вихідний хеш:     [{CustomHasher.DigestToBitString(origDigest, testBits)}] (hex: 0x{origDigest:X2})");
-                Console.WriteLine($"    Колізійний хеш:   [{CustomHasher.DigestToBitString(newDigest, testBits)}] (hex: 0x{newDigest:X2})");
-                Console.WriteLine($"    Хеші ідентичні:   {sameHash} | Зміст файлу змінено: {diffBytes}");
-                Console.WriteLine($"    Різниця розміру:  +{collidedBytes.Length - origData.Length} байт");
+                Console.WriteLine($"[+] {fName} -> {Path.GetFileName(outFile)} ({attempts} спроб)");
+                Console.WriteLine($"    Стратегія: {strategy}");
+                Console.WriteLine($"    Хеш: {CustomHasher.DigestToBitString(origDigest, testBits)} == {CustomHasher.DigestToBitString(newDigest, testBits)} | Різні байти: {diffBytes} | Δ={collidedBytes.Length - origData.Length:+#;-#;0} Б");
             }
             else
             {
@@ -253,20 +248,28 @@ public class Program
         // 5. Електронний цифровий підпис RSA-2048 (Додаткове завдання 7*)
         Console.WriteLine("\n--- ЕТАП 5: ЦИФРОВИЙ ПІДПИС ДАЙДЖЕСТУ RSA-2048 (ЗАВДАННЯ 7*) ---");
         byte[] docSample = File.ReadAllBytes(docPath);
+        byte docHash2 = CustomHasher.ComputeDigest(docSample, 2);
+        string sig2 = _rsaSigner!.SignDigest(new byte[] { docHash2 });
+        Console.WriteLine($"Підписано 2-бітний дайджест {Path.GetFileName(docPath)} = [{CustomHasher.DigestToBitString(docHash2, 2)}]");
+        Console.WriteLine($"  Оригінал {Path.GetFileName(docPath)}:          {( _rsaSigner.VerifyDigest(new byte[] { docHash2 }, sig2) ? "[VALID]" : "[INVALID]")}");
+        string doc2Path = Path.Combine(genDir, "document2.docx");
+        if (File.Exists(doc2Path))
+        {
+            byte doc2Hash2 = CustomHasher.ComputeDigest(File.ReadAllBytes(doc2Path), 2);
+            Console.WriteLine($"  Колізія  document2.docx ({CustomHasher.DigestToBitString(doc2Hash2, 2)}): {(_rsaSigner.VerifyDigest(new byte[] { doc2Hash2 }, sig2) ? "[VALID — ризик короткого дайджесту!]" : "[INVALID]")}");
+        }
         byte docHash8 = CustomHasher.ComputeDigest(docSample, 8);
         byte[] hashPayload = new byte[] { docHash8 };
 
-        string signature = _rsaSigner!.SignDigest(hashPayload);
+        string signature = _rsaSigner.SignDigest(hashPayload);
         bool verifyValid = _rsaSigner.VerifyDigest(hashPayload, signature);
-
-        // Фальсифікований хеш
         byte[] forgedPayload = new byte[] { (byte)(docHash8 ^ 0x01) };
         bool verifyForged = _rsaSigner.VerifyDigest(forgedPayload, signature);
 
         Console.WriteLine($"Дайджест повідомлення (8 біт): [{CustomHasher.DigestToBitString(docHash8, 8)}] (0x{docHash8:X2})");
-        Console.WriteLine($"RSA-2048 Digital Signature (Base64):\n  {signature.Substring(0, 48)}... (довжина: {signature.Length} символів)");
-        Console.WriteLine($"Верифікація автентичного дайджесту:  {(verifyValid ? "[ПІДТВЕРДЖЕНО VALID]" : "[ВІДХИЛЕНО INVALID]")}");
-        Console.WriteLine($"Верифікація модифікованого дайджесту: {(verifyForged ? "[НЕБЕЗПЕКА VALID]" : "[УСПІШНО ВІДХИЛЕНО INVALID]")}");
+        Console.WriteLine($"RSA-2048 Digital Signature (Base64): {signature[..48]}... ({signature.Length} симв.)");
+        Console.WriteLine($"Верифікація автентичного дайджесту:  {(verifyValid ? "[VALID]" : "[INVALID]")}");
+        Console.WriteLine($"Верифікація зміненого дайджесту:     {(verifyForged ? "[VALID]" : "[INVALID — підробку відхилено]")}");
 
         Console.WriteLine("\n======================================================================");
         Console.WriteLine("  УСІ ТЕСТИ ЛАБОРАТОРНОЇ РОБОТИ №3 ВИКОНАНО УСПІШНО [OK]");
@@ -614,8 +617,10 @@ public class Program
         byte[] data = !string.IsNullOrEmpty(fileBase64) ? Convert.FromBase64String(fileBase64) : Encoding.UTF8.GetBytes(text ?? "Avalanche Test Input");
 
         var (avgPct, totalTests, passRate) = CustomHasher.TestAvalancheEffect(data, bits, 100);
+        string avgStr = avgPct.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
+        string passStr = passRate.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
 
-        string json = $"{{\"status\":\"ok\",\"bits\":{bits},\"avgPercentage\":{avgPct:F2},\"totalTests\":{totalTests},\"passRate\":{passRate:F2},\"meetsThreshold\":{(avgPct >= 30.0 ? "true" : "false")}}}";
+        string json = $"{{\"status\":\"ok\",\"bits\":{bits},\"avgPercentage\":{avgStr},\"totalTests\":{totalTests},\"passRate\":{passStr},\"meetsThreshold\":{(avgPct >= 30.0 ? "true" : "false")}}}";
         await SendJson(res, json);
     }
 
@@ -672,6 +677,12 @@ public class Program
 
     private static async Task ServeStaticFile(string relativePath, HttpListenerResponse res)
     {
+        if (relativePath == "/favicon.ico")
+        {
+            res.StatusCode = 204;
+            res.Close();
+            return;
+        }
         if (relativePath == "/" || string.IsNullOrEmpty(relativePath))
             relativePath = "/index.html";
 

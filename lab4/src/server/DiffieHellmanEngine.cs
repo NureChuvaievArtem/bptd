@@ -19,13 +19,13 @@ namespace Lab4.Server;
 /// </summary>
 public class DiffieHellmanEngine
 {
-    // Безпечне 256-бітне просте число MODP (Sophie Germain safe prime: p = 2q + 1)
-    // Дозволяє швидку візуалізацію та верифікацію математичних викладок
-    public static readonly BigInteger DefaultPrime256 = BigInteger.Parse(
+    // Застаріле 256-бітне просте число (залишено виключно для демонстрації порівняння:
+    // воно просте, але q = (p - 1)/2 НЕ просте, ділиться на 3 і 29 — отже НЕ є safe prime!)
+    public static readonly BigInteger LegacyNonSafePrime256 = BigInteger.Parse(
         "115792089237316195423570985008687907853269984665640564039457584007913129639747");
     public static readonly BigInteger DefaultGenerator256 = 2;
 
-    // Промислове 2048-бітне просте число (RFC 3526 MODP Group 14)
+    // Промислове 2048-бітне БЕЗПЕЧНЕ просте число (RFC 3526 MODP Group 14, safe prime: p = 2q + 1)
     public static readonly BigInteger Rfc3526Group14Prime = BigInteger.Parse(
         "0" +
         "FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD1" +
@@ -40,24 +40,99 @@ public class DiffieHellmanEngine
         "DE2BCBF6955817183995497CEA956AE515D2261898FA0510" +
         "15728E5A8AACAA68FFFFFFFFFFFFFFFF",
         System.Globalization.NumberStyles.HexNumber);
-    public static readonly BigInteger Rfc3526Group14Generator = 2;
+    // g = 11 — математично перевірений СПРАВЖНІЙ примітивний корінь модуля p (порядок p - 1 = 2q).
+    // (Примітка: стандартний g = 2 у RFC 3526 не є примітивним коренем, а породжує підгрупу порядку q.)
+    public static readonly BigInteger Rfc3526Group14PrimitiveRoot = 11;
+    public static readonly BigInteger Rfc3526Group14SubgroupGenerator = 2;
 
     public BigInteger P { get; }
     public BigInteger G { get; }
+    public BigInteger Q => (P - 1) >> 1;
 
-    public DiffieHellmanEngine(bool use2048Bit = false)
+    public DiffieHellmanEngine(bool use2048Bit = true)
     {
         if (use2048Bit)
         {
             P = Rfc3526Group14Prime;
-            G = Rfc3526Group14Generator;
+            G = Rfc3526Group14PrimitiveRoot;
         }
         else
         {
-            P = DefaultPrime256;
+            P = LegacyNonSafePrime256;
             G = DefaultGenerator256;
         }
     }
+
+    /// <summary>
+    /// Імовірнісний тест простоти Міллера-Рабіна.
+    /// </summary>
+    public static bool IsProbablePrime(BigInteger n, int rounds = 40)
+    {
+        if (n < 2) return false;
+        int[] smallPrimes = { 2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47 };
+        foreach (int sp in smallPrimes)
+        {
+            if (n == sp) return true;
+            if (n % sp == 0) return false;
+        }
+
+        BigInteger d = n - 1;
+        int s = 0;
+        while ((d & 1) == 0)
+        {
+            d >>= 1;
+            s++;
+        }
+
+        int byteLen = n.GetByteCount(isUnsigned: true);
+        byte[] buf = new byte[byteLen];
+
+        for (int i = 0; i < rounds; i++)
+        {
+            BigInteger a;
+            do
+            {
+                RandomNumberGenerator.Fill(buf);
+                a = new BigInteger(buf, isUnsigned: true, isBigEndian: true);
+                a = (a % (n - 3)) + 2;
+            } while (a < 2 || a >= n - 1);
+
+            BigInteger x = BigInteger.ModPow(a, d, n);
+            if (x == 1 || x == n - 1) continue;
+
+            bool composite = true;
+            for (int r = 1; r < s; r++)
+            {
+                x = BigInteger.ModPow(x, 2, n);
+                if (x == n - 1)
+                {
+                    composite = false;
+                    break;
+                }
+            }
+            if (composite) return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Перевіряє, чи є g справжнім примітивним коренем безпечного простого p = 2q + 1:
+    /// єдині прості дільники (p - 1) — це 2 та q, тому достатньо перевірити g^2 != 1 та g^q != 1 (mod p).
+    /// </summary>
+    public static bool IsPrimitiveRootOfSafePrime(BigInteger g, BigInteger p)
+    {
+        if (g <= 1 || g >= p - 1) return false;
+        BigInteger q = (p - 1) >> 1;
+        if (!IsProbablePrime(p, 25) || !IsProbablePrime(q, 25)) return false;
+        bool notOrder2 = BigInteger.ModPow(g, 2, p) != 1;
+        bool notOrderQ = BigInteger.ModPow(g, q, p) != 1;
+        return notOrder2 && notOrderQ;
+    }
+
+    /// <summary>
+    /// Перевірка отриманого відкритого значення учасника (відсікає тривіальні слабкі значення 0, 1, p-1, >= p).
+    /// </summary>
+    public bool IsValidPeerValue(BigInteger value) => value >= 2 && value <= P - 2;
 
     /// <summary>
     /// Генерує криптографічно стійкий випадковий закритий ключ x у діапазоні [2, p - 2]
@@ -89,6 +164,8 @@ public class DiffieHellmanEngine
     /// </summary>
     public BigInteger ComputeSharedSecret(BigInteger peerPublicKey, BigInteger privateKey)
     {
+        if (!IsValidPeerValue(peerPublicKey))
+            throw new ArgumentOutOfRangeException(nameof(peerPublicKey), "Некоректне відкрите значення учасника (має бути в [2, p - 2]).");
         return BigInteger.ModPow(peerPublicKey, privateKey, P);
     }
 

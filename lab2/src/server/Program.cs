@@ -2,8 +2,11 @@
 #:include RsaCryptoService.cs
 
 using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.IO;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Tasks;
@@ -12,8 +15,40 @@ using RsaServer;
 public class Program
 {
     private const int Port = 5050;
+    private const int MaxBodyBytes = 1 << 20; // 1 МіБ
+    private static readonly TimeSpan NonceTtl = TimeSpan.FromMinutes(10);
     private static RsaCryptoService? _cryptoService;
     private static string _clientFilesPath = "";
+
+    private static readonly Dictionary<string, byte[]> DemoUsers = new()
+    {
+        ["chuvaiev_artem"] = Sha256Bytes("Art16_Pass_@2026"),
+        ["svitenko_sofiia"] = Sha256Bytes("Sofi13_Pass_@2026"),
+        ["openssl_client"] = Sha256Bytes("openssl-demo"),
+    };
+
+    private static readonly ConcurrentDictionary<string, DateTime> SeenNonces = new();
+
+    private static byte[] Sha256Bytes(string input) => SHA256.HashData(Encoding.UTF8.GetBytes(input));
+
+    private static bool VerifyPassword(string login, string password)
+    {
+        if (!DemoUsers.TryGetValue(login, out var expectedHash))
+            return false;
+        byte[] actualHash = Sha256Bytes(password);
+        return CryptographicOperations.FixedTimeEquals(actualHash, expectedHash);
+    }
+
+    private static bool RegisterNonce(string nonce)
+    {
+        DateTime now = DateTime.UtcNow;
+        foreach (var kv in SeenNonces)
+        {
+            if (now - kv.Value > NonceTtl)
+                SeenNonces.TryRemove(kv.Key, out _);
+        }
+        return SeenNonces.TryAdd(nonce, now);
+    }
 
     public static async Task Main(string[] args)
     {
@@ -32,13 +67,26 @@ public class Program
 
         // Визначаємо шлях до клієнтських файлів
         string baseDir = AppContext.BaseDirectory;
-        string candidate1 = Path.Combine(Directory.GetCurrentDirectory(), "lab2", "src", "client");
-        string candidate2 = Path.Combine(Directory.GetCurrentDirectory(), "client");
-        string candidate3 = Path.Combine(baseDir, "..", "..", "..", "client");
+        string cwd = Directory.GetCurrentDirectory();
+        string[] candidates =
+        {
+            Path.Combine(cwd, "bptd", "lab2", "src", "client"),
+            Path.Combine(cwd, "lab2", "src", "client"),
+            Path.Combine(cwd, "src", "client"),
+            Path.Combine(cwd, "client"),
+            Path.Combine(cwd, "..", "client"),
+            Path.Combine(baseDir, "..", "..", "..", "client"),
+        };
 
-        if (Directory.Exists(candidate1)) _clientFilesPath = Path.GetFullPath(candidate1);
-        else if (Directory.Exists(candidate2)) _clientFilesPath = Path.GetFullPath(candidate2);
-        else _clientFilesPath = Path.GetFullPath(candidate3);
+        _clientFilesPath = Path.GetFullPath(candidates[^1]);
+        foreach (var c in candidates)
+        {
+            if (File.Exists(Path.Combine(c, "index.html")))
+            {
+                _clientFilesPath = Path.GetFullPath(c);
+                break;
+            }
+        }
 
         Console.WriteLine($"[+] Каталог клієнтського інтерфейсу: {_clientFilesPath}");
 
@@ -124,54 +172,141 @@ public class Program
 
             if (path == "/api/secure-exchange" && req.HttpMethod == "POST")
             {
+                if (req.ContentLength64 > MaxBodyBytes)
+                {
+                    await SendErrorJson(res, 413, "Розмір запиту перевищує ліміт 1 МіБ.");
+                    return;
+                }
+
                 using var reader = new StreamReader(req.InputStream, Encoding.UTF8);
                 string jsonBody = await reader.ReadToEndAsync();
-                using var doc = JsonDocument.Parse(jsonBody);
-                var root = doc.RootElement;
-
-                string clientPublicKey = root.GetProperty("clientPublicKeyPem").GetString()!;
-                string encryptedPayloadBase64 = root.GetProperty("encryptedPayloadBase64").GetString()!;
-
-                Console.WriteLine($"\n------------------ [ВХІДНИЙ ЗАШИФРОВАНИЙ ЗАПИТ] ------------------");
-                Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] Зашифрований пакет від клієнта (Base64, довжина {encryptedPayloadBase64.Length} симв.):");
-                Console.ForegroundColor = ConsoleColor.Yellow;
-                Console.WriteLine(encryptedPayloadBase64.Length > 100 ? encryptedPayloadBase64[..90] + "..." : encryptedPayloadBase64);
-                Console.ResetColor();
-
-                // 1. Розшифровуємо приватним ключем сервера
-                string decryptedJson = _cryptoService!.DecryptFromClient(encryptedPayloadBase64);
-                Console.ForegroundColor = ConsoleColor.Cyan;
-                Console.WriteLine($"[+] РОЗШИФРОВАНО СЕРВЕРОМ (RSA-OAEP-SHA256):\n{decryptedJson}");
-                Console.ResetColor();
-
-                using var decDoc = JsonDocument.Parse(decryptedJson);
-                string login = decDoc.RootElement.TryGetProperty("login", out var l) ? l.GetString() ?? "unknown" : "unknown";
-                string note = decDoc.RootElement.TryGetProperty("note", out var n) ? n.GetString() ?? "" : "";
-
-                // 2. Формуємо відповідь сервера (розмір має бути <= 190 байтів для RSA-2048 OAEP-SHA256)
-                string shortToken = Guid.NewGuid().ToString("N")[..12];
-                string serverPlaintextResponse = $$"""{"status":"AUTH_OK","user":"{{EscapeJson(login)}}","token":"{{shortToken}}","time":"{{DateTime.UtcNow:HH:mm:ss}}","note":"{{EscapeJson(note.Length > 30 ? note[..27] + "..." : note)}}","msg":"Двосторонній обмін RSA-2048 підтверджено"}""";
-
-                // 3. Шифруємо публічним ключем клієнта
-                string encryptedResponseBase64 = _cryptoService.EncryptForClient(serverPlaintextResponse, clientPublicKey);
-
-                Console.WriteLine($"\n[{DateTime.Now:HH:mm:ss}] Зашифровано відповідь відкритим ключем клієнта (Base64, довжина {encryptedResponseBase64.Length} симв.):");
-                Console.ForegroundColor = ConsoleColor.Yellow;
-                Console.WriteLine(encryptedResponseBase64.Length > 100 ? encryptedResponseBase64[..90] + "..." : encryptedResponseBase64);
-                Console.ResetColor();
-                Console.WriteLine("------------------------------------------------------------------\n");
-
-                byte[] cipherBytes = Convert.FromBase64String(encryptedResponseBase64);
-                string responsePacket = $$"""
+                if (Encoding.UTF8.GetByteCount(jsonBody) > MaxBodyBytes)
                 {
-                  "success": true,
-                  "encryptedResponseBase64": "{{encryptedResponseBase64}}",
-                  "cipherLengthBytes": {{cipherBytes.Length}}
+                    await SendErrorJson(res, 413, "Розмір запиту перевищує ліміт 1 МіБ.");
+                    return;
                 }
-                """;
 
-                await SendRawJson(res, responsePacket);
-                return;
+                JsonDocument doc;
+                try
+                {
+                    doc = JsonDocument.Parse(jsonBody);
+                }
+                catch (JsonException)
+                {
+                    await SendErrorJson(res, 400, "Невірний формат JSON запиту.");
+                    return;
+                }
+
+                using (doc)
+                {
+                    var root = doc.RootElement;
+                    if (!root.TryGetProperty("clientPublicKeyPem", out var keyProp) ||
+                        !root.TryGetProperty("encryptedPayloadBase64", out var payloadProp))
+                    {
+                        await SendErrorJson(res, 400, "Відсутні обов'язкові поля clientPublicKeyPem або encryptedPayloadBase64.");
+                        return;
+                    }
+
+                    string clientPublicKey = keyProp.GetString() ?? "";
+                    string encryptedPayloadBase64 = payloadProp.GetString() ?? "";
+
+                    int clientKeyBits;
+                    try
+                    {
+                        clientKeyBits = RsaCryptoService.ValidateClientPublicKey(clientPublicKey);
+                    }
+                    catch (CryptographicException ex)
+                    {
+                        Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] [POST /api/secure-exchange] ВІДХИЛЕНО ключ клієнта: {ex.Message}");
+                        await SendErrorJson(res, 400, ex.Message);
+                        return;
+                    }
+
+                    Console.WriteLine($"\n------------------ [ВХІДНИЙ ЗАШИФРОВАНИЙ ЗАПИТ] ------------------");
+                    Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] Ключ клієнта: RSA-{clientKeyBits} | Шифротекст (Base64): {encryptedPayloadBase64.Length} симв.");
+                    Console.ForegroundColor = ConsoleColor.Yellow;
+                    Console.WriteLine(encryptedPayloadBase64.Length > 100 ? encryptedPayloadBase64[..90] + "..." : encryptedPayloadBase64);
+                    Console.ResetColor();
+
+                    // 1. Розшифровуємо приватним ключем сервера
+                    string decryptedJson;
+                    try
+                    {
+                        decryptedJson = _cryptoService!.DecryptFromClient(encryptedPayloadBase64);
+                    }
+                    catch (CryptographicException ex)
+                    {
+                        Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] [POST /api/secure-exchange] ВІДХИЛЕНО шифротекст: {ex.Message}");
+                        await SendErrorJson(res, 400, $"Помилка розшифрування: {ex.Message}");
+                        return;
+                    }
+
+                    JsonDocument decDoc;
+                    try
+                    {
+                        decDoc = JsonDocument.Parse(decryptedJson);
+                    }
+                    catch (JsonException)
+                    {
+                        await SendErrorJson(res, 400, "Розшифровані дані не є валідним JSON.");
+                        return;
+                    }
+
+                    using (decDoc)
+                    {
+                        string login = decDoc.RootElement.TryGetProperty("login", out var l) ? l.GetString() ?? "" : "";
+                        string password = decDoc.RootElement.TryGetProperty("password", out var pw) ? pw.GetString() ?? "" : "";
+                        string note = decDoc.RootElement.TryGetProperty("note", out var n) ? n.GetString() ?? "" : "";
+                        string nonce = decDoc.RootElement.TryGetProperty("nonce", out var nc) ? nc.GetString() ?? "" : "";
+
+                        if (string.IsNullOrWhiteSpace(nonce))
+                        {
+                            Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] [POST /api/secure-exchange] ВІДХИЛЕНО: відсутній nonce.");
+                            await SendErrorJson(res, 400, "Відсутній nonce (захист від повторного відтворення).");
+                            return;
+                        }
+
+                        if (!RegisterNonce(nonce))
+                        {
+                            Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] [POST /api/secure-exchange] ВІДХИЛЕНО REPLAY: повторне використання nonce.");
+                            await SendErrorJson(res, 400, "Повторне використання nonce (replay attack detected).");
+                            return;
+                        }
+
+                        bool authenticated = VerifyPassword(login, password);
+                        // Ніколи не логуємо відкритий пароль — лише його довжину!
+                        Console.ForegroundColor = ConsoleColor.Cyan;
+                        Console.WriteLine($"[+] РОЗШИФРОВАНО СЕРВЕРОМ: login=\"{login}\", passwordLen={password.Length}, nonce={nonce[..Math.Min(8, nonce.Length)]}..., auth={(authenticated ? "OK" : "ERROR")}");
+                        Console.ResetColor();
+
+                        string status = authenticated ? "AUTH_OK" : "AUTH_ERROR";
+                        string token = authenticated ? Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant() : "";
+                        string msg = authenticated
+                            ? "Двосторонній обмін RSA-2048 підтверджено"
+                            : "Невірний логін або пароль";
+
+                        string trimmedNote = note.Length > 30 ? note[..27] + "..." : note;
+                        string serverPlaintextResponse = $$"""{"status":"{{status}}","user":"{{EscapeJson(login)}}","token":"{{token}}","time":"{{DateTime.UtcNow:HH:mm:ss}}","note":"{{EscapeJson(trimmedNote)}}","msg":"{{EscapeJson(msg)}}"}""";
+
+                        // 3. Шифруємо публічним ключем клієнта
+                        string encryptedResponseBase64 = _cryptoService.EncryptForClient(serverPlaintextResponse, clientPublicKey);
+
+                        Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] Відповідь ({status}) зашифровано відкритим ключем клієнта ({encryptedResponseBase64.Length} симв. Base64).");
+                        Console.WriteLine("------------------------------------------------------------------\n");
+
+                        byte[] cipherBytes = Convert.FromBase64String(encryptedResponseBase64);
+                        string responsePacket = $$"""
+                        {
+                          "success": true,
+                          "encryptedResponseBase64": "{{encryptedResponseBase64}}",
+                          "cipherLengthBytes": {{cipherBytes.Length}}
+                        }
+                        """;
+
+                        await SendRawJson(res, responsePacket);
+                        return;
+                    }
+                }
             }
 
             // Статичні файли клієнта
@@ -188,6 +323,12 @@ public class Program
             if (path == "/client.js")
             {
                 await ServeFile(res, Path.Combine(_clientFilesPath, "client.js"), "application/javascript; charset=utf-8");
+                return;
+            }
+            if (path == "/favicon.ico")
+            {
+                res.StatusCode = 204;
+                res.Close();
                 return;
             }
 
@@ -221,6 +362,17 @@ public class Program
     {
         res.ContentType = "application/json; charset=utf-8";
         res.StatusCode = 200;
+        byte[] buffer = Encoding.UTF8.GetBytes(json);
+        res.ContentLength64 = buffer.Length;
+        await res.OutputStream.WriteAsync(buffer);
+        res.Close();
+    }
+
+    private static async Task SendErrorJson(HttpListenerResponse res, int statusCode, string errorMessage)
+    {
+        res.ContentType = "application/json; charset=utf-8";
+        res.StatusCode = statusCode;
+        string json = $$"""{"success":false,"error":"{{EscapeJson(errorMessage)}}"}""";
         byte[] buffer = Encoding.UTF8.GetBytes(json);
         res.ContentLength64 = buffer.Length;
         await res.OutputStream.WriteAsync(buffer);

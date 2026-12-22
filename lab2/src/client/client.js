@@ -142,7 +142,7 @@ async function generateClientKeys() {
         publicExponent: new Uint8Array([1, 0, 1]), // 65537
         hash: "SHA-256",
       },
-      true,
+      false,
       ["encrypt", "decrypt"]
     );
     const genTime = Math.round(performance.now() - t0);
@@ -151,7 +151,7 @@ async function generateClientKeys() {
     clientPublicKeyPem = spkiToPem(spkiBuffer);
     txtClientPubKey.value = clientPublicKeyPem;
 
-    clientKeyMeta.textContent = `RSA-2048 | Експонента: 65537 | Згенеровано за ${genTime} мс`;
+    clientKeyMeta.textContent = `RSA-2048 | Експонента: 65537 | Приватний ключ неекспортований | ${genTime} мс`;
     log(`Клієнтські ключі RSA-2048 успішно створено (${genTime} мс)`, "success");
   } catch (err) {
     log(`Помилка генерації клієнтських ключів: ${err.message}`, "error");
@@ -219,17 +219,27 @@ async function performSecureExchange() {
   const password = inputPassword.value;
   const note = inputNote.value.trim();
 
-  // 1. Формуємо відкритий JSON запит
+  // 1. Формуємо відкритий JSON запит (із випадковим nonce проти replay-атак)
+  const nonce = (window.crypto.randomUUID)
+    ? window.crypto.randomUUID()
+    : arrayBufferToBase64(window.crypto.getRandomValues(new Uint8Array(16)));
+
   const plaintextPayload = {
     login: login,
     password: password,
+    nonce: nonce,
     note: note,
     clientTimestamp: new Date().toISOString(),
     protocol: "RSA-OAEP-SHA256"
   };
 
+  const maskedPreview = {
+    ...plaintextPayload,
+    password: password ? `${"*".repeat(Math.min(password.length, 12))} (${password.length} симв.)` : ""
+  };
+
   const plainJsonString = JSON.stringify(plaintextPayload, null, 2);
-  step1Plaintext.textContent = plainJsonString;
+  step1Plaintext.textContent = JSON.stringify(maskedPreview, null, 2);
   const rawBytes = new TextEncoder().encode(plainJsonString);
   log(`[КРОК 1]: Сформовано відкритий пакет авторизації (${rawBytes.length} байт)`, "info");
 
@@ -280,11 +290,12 @@ async function performSecureExchange() {
     try {
       const parsedObj = JSON.parse(decryptedText);
       step4Decrypted.textContent = JSON.stringify(parsedObj, null, 2);
+      const isOk = parsedObj.status === "AUTH_OK";
+      log(`[КРОК 4]: Відповідь сервера розшифровано за ${decTime} мс — статус: ${parsedObj.status}.`, isOk ? "success" : "error");
     } catch {
       step4Decrypted.textContent = decryptedText;
+      log(`[КРОК 4]: Відповідь сервера успішно розшифровано приватним ключем клієнта за ${decTime} мс!`, "success");
     }
-
-    log(`[КРОК 4]: Відповідь сервера успішно розшифровано приватним ключем клієнта за ${decTime} мс! Двосторонній обмін підтверджено.`, "success");
   } catch (err) {
     log(`[ПОМИЛКА ОБМІНУ]: ${err.message}`, "error");
     step4Decrypted.textContent = `Помилка: ${err.message}`;

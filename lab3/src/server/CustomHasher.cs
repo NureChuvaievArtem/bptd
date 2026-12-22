@@ -100,9 +100,61 @@ public static class CustomHasher
 
     public static (double AvgPercentage, int TotalTests, double PassRate) TestAvalancheEffect(byte[] originalData, int bitLength, int sampleCount = 100)
     {
-        double avg = TestAvalancheEffect(originalData, bitLength, out int tested, out int compliant);
-        double passRate = tested > 0 ? ((double)compliant / tested * 100.0) : 0;
-        return (avg, tested, passRate);
+        var st = TestAvalancheFull(originalData, bitLength);
+        return (st.AvgPct, st.Tests, st.AtLeast30Pct);
+    }
+
+    public readonly record struct AvalancheStats(
+        int Tests,
+        double AvgBits,
+        double AvgPct,
+        double MinPct,
+        double MaxPct,
+        int AtLeast30Count,
+        double AtLeast30Pct
+    );
+
+    /// <summary>
+    /// Повний тест лавинного ефекту: інвертує кожен байт файлу (XOR 0xFF) та підраховує
+    /// середню, мінімальну, максимальну зміну бітів дайджесту та частку тестів >= 30%.
+    /// </summary>
+    public static AvalancheStats TestAvalancheFull(byte[] originalData, int bitLength)
+    {
+        var (_, origBin, _) = ComputeHash(originalData, bitLength);
+        byte[] buf = new byte[originalData.Length];
+        Array.Copy(originalData, buf, originalData.Length);
+
+        int tests = 0;
+        int totalChanged = 0;
+        int atLeast30 = 0;
+        double minPct = 100.0;
+        double maxPct = 0.0;
+
+        for (int i = 0; i < originalData.Length; i++)
+        {
+            buf[i] ^= 0xFF;
+            var (_, newBin, _) = ComputeHash(buf, bitLength);
+            buf[i] = originalData[i];
+
+            int changed = 0;
+            for (int bit = 0; bit < bitLength; bit++)
+            {
+                if (origBin[bit] != newBin[bit]) changed++;
+            }
+
+            double pct = (double)changed / bitLength * 100.0;
+            totalChanged += changed;
+            tests++;
+            if (pct < minPct) minPct = pct;
+            if (pct > maxPct) maxPct = pct;
+            if (pct >= 30.0) atLeast30++;
+        }
+
+        if (tests == 0) return new AvalancheStats(0, 0, 0, 0, 0, 0, 0);
+        double avgBits = (double)totalChanged / tests;
+        double avgPct = avgBits / bitLength * 100.0;
+        double passRate = (double)atLeast30 / tests * 100.0;
+        return new AvalancheStats(tests, avgBits, avgPct, minPct, maxPct, atLeast30, passRate);
     }
 
     public static (int Value, string BinaryString, string HexString) ComputeHashFromText(string text, int bitLength)

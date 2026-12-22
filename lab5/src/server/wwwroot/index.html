@@ -24,6 +24,17 @@
             </div>
 
             <div class="gatekeeper-accounts">
+                <!-- Real GitHub OAuth 2.0 -->
+                <div class="account-card" onclick="window.location.href='/oauth/github/login'" id="githubOAuthCard" style="border-color: #1f2937; background: #f8fafc;">
+                    <div class="account-avatar" style="background: #111827; color: #fff;">GH</div>
+                    <div class="account-info">
+                        <div class="account-name">Увійти через GitHub (OAuth 2.0)</div>
+                        <div class="account-meta">Реальний провайдер RFC 6749 (state CSRF + server-side exchange)</div>
+                        <div class="account-email">github.com/login/oauth/authorize</div>
+                    </div>
+                    <a class="btn btn-primary btn-sm" href="/oauth/github/login" onclick="event.stopPropagation();" style="background:#111827;text-decoration:none;">GitHub</a>
+                </div>
+
                 <!-- Account 1: Chuvaiev -->
                 <div class="account-card" onclick="loginWithOAuth('chuvaiev')">
                     <div class="account-avatar">ЧА</div>
@@ -52,7 +63,7 @@
                     <div class="account-info">
                         <div class="account-name">Олійник О. О.</div>
                         <div class="account-meta">Викладач кафедри програмної інженерії</div>
-                        <div class="account-email">oleg.oliinyk@nure.ua</div>
+                        <div class="account-email">oleksandr.oliinyk@nure.ua</div>
                     </div>
                     <button class="btn btn-primary btn-sm">Увійти</button>
                 </div>

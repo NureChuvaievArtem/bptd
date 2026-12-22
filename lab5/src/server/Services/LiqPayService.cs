@@ -146,6 +146,18 @@ public class LiqPayService
     /// </summary>
     public SignatureVerificationResult VerifyCallback(CallbackPayload payload)
     {
+        if (string.IsNullOrWhiteSpace(payload.Signature))
+        {
+            return new SignatureVerificationResult
+            {
+                IsValid = false,
+                ExpectedSignature = "<hidden>",
+                ReceivedSignature = string.Empty,
+                StringToSign = string.Empty,
+                Message = "Відсутній криптографічний підпис запиту! Запит відхилено."
+            };
+        }
+
         // 1. Якщо передано сучасний LiqPay v3 (через поле Data)
         if (!string.IsNullOrEmpty(payload.Data))
         {
@@ -158,17 +170,17 @@ public class LiqPayService
             return new SignatureVerificationResult
             {
                 IsValid = matchV3,
-                ExpectedSignature = expectedV3,
+                ExpectedSignature = matchV3 ? expectedV3 : "<mismatch>",
                 ReceivedSignature = payload.Signature,
-                StringToSign = $"private_key + data + private_key",
-                Message = matchV3 
-                    ? "Підпис валідний (перевірено за офіційним стандартом LiqPay v3)" 
+                StringToSign = "<PRIVATE_KEY> + data + <PRIVATE_KEY>",
+                Message = matchV3
+                    ? "Підпис валідний (перевірено за офіційним стандартом LiqPay v3)"
                     : "Помилка підпису! Виявлено спробу підробки або спотворення даних!"
             };
         }
 
         // 2. Стандартний підпис за формулою з методички ЛР №5
-        var (expectedSig, concat) = CreateCallbackSignature(
+        var (expectedSig, _) = CreateCallbackSignature(
             payload.Amount,
             payload.Currency,
             payload.OrderId,
@@ -184,12 +196,15 @@ public class LiqPayService
             Encoding.UTF8.GetBytes(expectedSig.Trim())
         );
 
+        // Ніколи не повертаємо справжній private_key у HTTP-відповіді!
+        string maskedConcat = $"<PRIVATE_KEY>{payload.Amount.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)}{payload.Currency}{PublicKey}{payload.OrderId}{payload.Type}{payload.Description}{payload.Status}{payload.TransactionId}{payload.SenderPhone}";
+
         return new SignatureVerificationResult
         {
             IsValid = isValid,
-            ExpectedSignature = expectedSig,
+            ExpectedSignature = isValid ? expectedSig : "<mismatch>",
             ReceivedSignature = payload.Signature,
-            StringToSign = concat,
+            StringToSign = maskedConcat,
             Message = isValid
                 ? "Підпис валідний (успішна криптографічна автентифікація повідомлення)"
                 : "Криптографічний підпис не зійшовся! Запит відхилено (Tampering/Spoofing alert)."

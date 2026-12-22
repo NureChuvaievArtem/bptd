@@ -17,7 +17,7 @@ using Lab4.Server;
 public class Program
 {
     private const int Port = 5080;
-    private static DiffieHellmanEngine _dhEngine = new DiffieHellmanEngine(use2048Bit: false);
+    private static DiffieHellmanEngine _dhEngine = new DiffieHellmanEngine(use2048Bit: true);
     private static string _clientFilesPath = "";
 
     // Спільна кімната чату у пам'яті сервера
@@ -38,7 +38,7 @@ public class Program
 
         ResolveClientPath();
         Console.WriteLine($"[+] Каталог клієнтського інтерфейсу: {_clientFilesPath}");
-        Console.WriteLine($"[+] Генератор G = {_dhEngine.G}, Модуль P = {_dhEngine.P.ToString().Substring(0, 20)}... (256 бітів)\n");
+        Console.WriteLine($"[+] Генератор G = {_dhEngine.G} (примітивний корінь), Модуль P = {_dhEngine.P.GetBitLength()} біт (RFC 3526 Group 14 safe prime)\n");
 
         if (args.Length > 0 && args[0].Equals("--demo", StringComparison.OrdinalIgnoreCase))
         {
@@ -96,17 +96,18 @@ public class Program
         string baseDir = AppContext.BaseDirectory;
 
         string[] clientCandidates = {
+            Path.Combine(currentDir, "bptd", "lab4", "src", "client"),
             Path.Combine(currentDir, "lab4", "src", "client"),
-            Path.Combine(currentDir, "..", "client"),
-            Path.Combine(currentDir, "client"),
             Path.Combine(currentDir, "src", "client"),
+            Path.Combine(currentDir, "client"),
+            Path.Combine(currentDir, "..", "client"),
             Path.Combine(baseDir, "..", "..", "..", "client"),
             Path.Combine(baseDir, "..", "client")
         };
 
         foreach (var c in clientCandidates)
         {
-            if (Directory.Exists(c))
+            if (File.Exists(Path.Combine(c, "index.html")))
             {
                 _clientFilesPath = Path.GetFullPath(c);
                 break;
@@ -120,8 +121,28 @@ public class Program
         Console.WriteLine("  ПРОТОКОЛ ДЕМОНСТРАЦІЙНОГО ТЕСТУВАННЯ ЛАБОРАТОРНОЇ РОБОТИ №4");
         Console.WriteLine("======================================================================\n");
 
-        // 1. Груповий кільцевий обмін ключами для N = 3
-        Console.WriteLine("--- ЕТАП 1: ГРУПОВИЙ ДІФФІ-ХЕЛЛМАН ДЛЯ 3-Х УЧАСНИКІВ (CIRCULAR GDH) ---");
+        // 0. Математична перевірка простого числа та примітивного кореня
+        Console.WriteLine("--- ЕТАП 0: ВЕРИФІКАЦІЯ ПРОСТОГО ЧИСЛА ТА ПРИМІТИВНОГО КОРЕНЯ ---");
+        BigInteger p = _dhEngine.P;
+        BigInteger q = _dhEngine.Q;
+        bool pPrime = DiffieHellmanEngine.IsProbablePrime(p, 40);
+        bool qPrime = DiffieHellmanEngine.IsProbablePrime(q, 40);
+        bool g11Prim = DiffieHellmanEngine.IsPrimitiveRootOfSafePrime(11, p);
+        bool g2Prim = DiffieHellmanEngine.IsPrimitiveRootOfSafePrime(2, p);
+        BigInteger g2PowQ = BigInteger.ModPow(2, q, p);
+        BigInteger g11PowQ = BigInteger.ModPow(11, q, p);
+        BigInteger legacyP = DiffieHellmanEngine.LegacyNonSafePrime256;
+        BigInteger legacyQ = (legacyP - 1) >> 1;
+        bool legacyPPrime = DiffieHellmanEngine.IsProbablePrime(legacyP, 40);
+        bool legacyQPrime = DiffieHellmanEngine.IsProbablePrime(legacyQ, 40);
+
+        Console.WriteLine($"RFC 3526 Group 14 ({p.GetBitLength()} біт): p просте={pPrime}, q=(p-1)/2 просте={qPrime} (safe prime!)");
+        Console.WriteLine($"  g = 2:  2^q mod p == 1 ? {g2PowQ == 1} -> примітивний корінь: {g2Prim} (підгрупа порядку q)");
+        Console.WriteLine($"  g = 11: 11^q mod p == p-1 ? {g11PowQ == p - 1} -> примітивний корінь: {g11Prim} [OK]");
+        Console.WriteLine($"Порівняння (старий DefaultPrime256): p просте={legacyPPrime}, q=(p-1)/2 просте={legacyQPrime} (q % 3 = {legacyQ % 3}, q % 29 = {legacyQ % 29})");
+
+        // 1. Груповий кільцевий обмін ключами для N = 3 та N = 4
+        Console.WriteLine("\n--- ЕТАП 1: ГРУПОВИЙ ДІФФІ-ХЕЛЛМАН ДЛЯ N = 3 ТА N = 4 УЧАСНИКІВ ---");
         var participants = new List<Participant>
         {
             new Participant("Чуваєв (вар. 16)", _dhEngine.GeneratePrivateKey()),
@@ -129,43 +150,65 @@ public class Program
             new Participant("Олійник О. О. (викладач)", _dhEngine.GeneratePrivateKey())
         };
 
-        foreach (var p in participants)
+        foreach (var part in participants)
         {
-            BigInteger pub = _dhEngine.ComputePublicKey(p.PrivateKey);
-            Console.WriteLine($"[+] Учасник: {p.Name,-25} | Приватний: {p.PrivateKey.ToString().Substring(0, 16)}... | Публічний: {pub.ToString().Substring(0, 16)}...");
+            BigInteger pub = _dhEngine.ComputePublicKey(part.PrivateKey);
+            Console.WriteLine($"[+] {part.Name,-25} | Pub: {pub.ToString("X")[..18]}... ({pub.GetBitLength()} біт)");
         }
 
-        Console.WriteLine("\nЗапуск каскадного кільцевого обміну g^(a*b*c) mod p...");
         var groupResult = _dhEngine.ExecuteGroupKeyExchange(participants);
-
         foreach (var step in groupResult.Steps)
         {
-            Console.WriteLine($"  Раунд {step.Round}: {step.FromParticipant} -> {step.ToParticipant} | {step.Formula} | Токен: {step.Value.ToString().Substring(0, 18)}...");
+            Console.WriteLine($"  Раунд {step.Round}: {step.FromParticipant} -> {step.ToParticipant} | {step.Formula} | {step.Value.ToString("X")[..16]}...");
         }
+        Console.WriteLine($"[N=3] Усі ключі збігаються: {groupResult.Success} | AES-256: {groupResult.AesKeyBase64}");
 
-        Console.WriteLine("\nПідсумкові обчислені ключі учасників:");
-        foreach (var kvp in groupResult.ParticipantKeys)
-        {
-            Console.WriteLine($"  - {kvp.Key,-25}: {kvp.Value.ToString().Substring(0, 32)}...");
-        }
+        var participants4 = new List<Participant>(participants) { new Participant("Тестовий учасник 4", _dhEngine.GeneratePrivateKey()) };
+        var group4Result = _dhEngine.ExecuteGroupKeyExchange(participants4);
+        Console.WriteLine($"[N=4] Усі ключі збігаються: {group4Result.Success} | AES-256: {group4Result.AesKeyBase64}");
 
-        Console.WriteLine($"Ідентичність групового ключа для всіх 3-х сторін: {(groupResult.Success ? "[ПІДТВЕРДЖЕНО TRUE]" : "[ПОМИЛКА FALSE]")}");
-        Console.WriteLine($"Груповий симетричний ключ AES-256 (Base64):     {groupResult.AesKeyBase64}");
-
-        // 2. Тестування шифрування AES-256-GCM у груповому чаті
-        Console.WriteLine("\n--- ЕТАП 2: НАДІЙНИЙ ОБМІН ПОВІДОМЛЕННЯМИ В ЧАТІ (AES-256-GCM) ---");
+        // 2. Тестування шифрування AES-256-GCM + контроль цілісності (tamper)
+        Console.WriteLine("\n--- ЕТАП 2: ШИФРУВАННЯ AES-256-GCM ТА ТЕСТ ПІДМІНИ ТЕГУ ---");
         byte[] groupAesKey = Convert.FromBase64String(groupResult.AesKeyBase64);
         string testMessage = "Безпечне повідомлення групового чату кафедри ПІ ХНУРЕ (БПТД ЛР4)!";
 
         var encrypted = DiffieHellmanEngine.EncryptAesGcm(testMessage, groupAesKey);
-        Console.WriteLine($"Відкритий текст:   \"{testMessage}\"");
-        Console.WriteLine($"AES-GCM Nonce:     {encrypted.NonceBase64}");
-        Console.WriteLine($"Шифротекст:        {encrypted.CiphertextBase64}");
-        Console.WriteLine($"Автентичний тег:   {encrypted.TagBase64}");
-
         string decrypted = DiffieHellmanEngine.DecryptAesGcm(encrypted, groupAesKey);
-        Console.WriteLine($"Розшифровано:      \"{decrypted}\"");
-        Console.WriteLine($"Збіг тексту:       {(testMessage == decrypted ? "[УСПІХ TRUE]" : "[ПОМИЛКА FALSE]")}");
+        Console.WriteLine($"Відкритий текст:  \"{testMessage}\"");
+        Console.WriteLine($"Nonce: {encrypted.NonceBase64} | Tag: {encrypted.TagBase64}");
+        Console.WriteLine($"Збіг після дешифрування: {testMessage == decrypted}");
+
+        byte[] tamperedTag = Convert.FromBase64String(encrypted.TagBase64);
+        tamperedTag[0] ^= 0xFF;
+        bool tamperRejected = false;
+        try
+        {
+            DiffieHellmanEngine.DecryptAesGcm(encrypted with { TagBase64 = Convert.ToBase64String(tamperedTag) }, groupAesKey);
+        }
+        catch (AuthenticationTagMismatchException)
+        {
+            tamperRejected = true;
+        }
+        Console.WriteLine($"[PASS={tamperRejected}] Підмінений тег AES-GCM відхилено (AuthenticationTagMismatchException): {tamperRejected}");
+
+        // 3. Негативні тести: невалідні відкриті ключі (0, 1, p-1, p)
+        Console.WriteLine("\n--- ЕТАП 3: НЕГАТИВНІ ТЕСТИ ВІДКРИТИХ КЛЮЧІВ ---");
+        BigInteger priv = _dhEngine.GeneratePrivateKey();
+        foreach (var (lbl, bad) in new[] { ("0", BigInteger.Zero), ("1", BigInteger.One), ("p-1", p - 1), ("p", p) })
+        {
+            bool rejected = false;
+            try { _dhEngine.ComputeSharedSecret(bad, priv); }
+            catch (ArgumentOutOfRangeException) { rejected = true; }
+            Console.WriteLine($"[PASS={rejected}] Відкритий ключ {lbl,-4} відхилено: {rejected}");
+        }
+
+        // 4. Симуляція атаки MITM
+        Console.WriteLine("\n--- ЕТАП 4: СИМУЛЯЦІЯ АТАКИ MAN-IN-THE-MIDDLE (ЄВА) ---");
+        var mitm = _dhEngine.SimulateMitmAttack(_dhEngine.GeneratePrivateKey(), _dhEngine.GeneratePrivateKey());
+        Console.WriteLine($"  Ключ Аліси == Ключ Єва-Аліса: {mitm.KeyAliceCalculated == mitm.KeyEveAliceTunnel}");
+        Console.WriteLine($"  Ключ Боба  == Ключ Єва-Боб:   {mitm.KeyBobCalculated == mitm.KeyEveBobTunnel}");
+        Console.WriteLine($"  Ключ Аліси == Ключ Боба:      {mitm.VictimsShareSameKey} (очікується False!)");
+        Console.WriteLine($"  Трафік скомпрометовано без автентифікації: {mitm.IsTrafficCompromised}");
 
         Console.WriteLine("\n======================================================================");
         Console.WriteLine("  УСІ ТЕСТИ ЛАБОРАТОРНОЇ РОБОТИ №4 ВИКОНАНО НА 100% УСПІШНО [OK]");
@@ -430,6 +473,12 @@ public class Program
 
     private static async Task ServeStaticFile(string relativePath, HttpListenerResponse res)
     {
+        if (relativePath == "/favicon.ico")
+        {
+            res.StatusCode = 204;
+            res.Close();
+            return;
+        }
         if (relativePath == "/" || string.IsNullOrEmpty(relativePath))
             relativePath = "/index.html";
 

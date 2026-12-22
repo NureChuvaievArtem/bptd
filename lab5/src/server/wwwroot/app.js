@@ -16,15 +16,26 @@ document.addEventListener('DOMContentLoaded', async () => {
     initTabs();
     initResetButton();
 
-    // Check if user session already exists in sessionStorage
-    const savedUser = sessionStorage.getItem('oauth_user');
-    const savedToken = sessionStorage.getItem('oauth_token');
-    if (savedUser && savedToken) {
-        state.currentUser = JSON.parse(savedUser);
-        state.oauthToken = savedToken;
-        state.oauthCode = sessionStorage.getItem('oauth_code') || 'authenticated';
-        unlockStore();
-    } else {
+    // Спочатку перевіряємо реальну серверну сесію (GitHub OAuth2 або локальний вхід)
+    try {
+        const sRes = await fetch('/oauth/session');
+        if (sRes.ok) {
+            const sData = await sRes.json();
+            state.currentUser = sData.user;
+            state.oauthToken = 'http-only-session';
+            unlockStore();
+        } else {
+            const savedUser = sessionStorage.getItem('oauth_user');
+            const savedToken = sessionStorage.getItem('oauth_token');
+            if (savedUser && savedToken) {
+                state.currentUser = JSON.parse(savedUser);
+                state.oauthToken = savedToken;
+                unlockStore();
+            } else {
+                showGatekeeper();
+            }
+        }
+    } catch {
         showGatekeeper();
     }
 
@@ -80,47 +91,25 @@ function unlockStore() {
 
 window.loginWithOAuth = async function(userId) {
     try {
-        // 1. Authorize: Отримання одноразового Authorization Code (RFC 6749)
-        const authUrl = `/oauth/authorize?response_type=code&client_id=autostore-web-app&redirect_uri=http://localhost:5090/oauth/callback&user_id=${encodeURIComponent(userId)}`;
-        const authRes = await fetch(authUrl);
-        if (!authRes.ok) {
-            const err = await authRes.json().catch(() => ({}));
-            alert(`Помилка авторизації (${authRes.status}): ${err.error || 'Не вдалося отримати код авторизації'}`);
-            return;
-        }
-        const authData = await authRes.json();
-
-        if (!authData.code) {
-            alert('Помилка авторизації: сервер не повернув Authorization Code');
-            return;
-        }
-
-        state.oauthCode = authData.code;
-
-        // 2. Token Exchange: Обмін коду на Bearer Access Token (RFC 6749)
-        const tokenRes = await fetch('/oauth/token', {
+        // Обмін Authorization Code виконується на стороні сервера (/oauth/demo-login),
+        // щоб client_secret ніколи не потрапляв у браузерний JavaScript.
+        const tokenRes = await fetch('/oauth/demo-login', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                grant_type: 'authorization_code',
-                code: state.oauthCode,
-                client_id: 'autostore-web-app',
-                client_secret: 'secret_oauth_key_2026',
-                redirect_uri: 'http://localhost:5090/oauth/callback'
-            })
+            body: JSON.stringify({ user_id: userId })
         });
 
         if (!tokenRes.ok) {
             const err = await tokenRes.json().catch(() => ({}));
-            alert(`Помилка отримання токена: ${err.error || 'Невірні параметри клієнта'}`);
+            alert(`Помилка авторизації (${tokenRes.status}): ${err.error || 'Не вдалося увійти'}`);
             return;
         }
 
         const tokenData = await tokenRes.json();
+        state.oauthCode = tokenData.code || 'server-side';
         state.oauthToken = tokenData.access_token;
         state.currentUser = tokenData.user;
 
-        // Зберігаємо сесію в браузері
         sessionStorage.setItem('oauth_user', JSON.stringify(state.currentUser));
         sessionStorage.setItem('oauth_token', state.oauthToken);
         sessionStorage.setItem('oauth_code', state.oauthCode);
@@ -132,7 +121,10 @@ window.loginWithOAuth = async function(userId) {
     }
 };
 
-window.logoutOAuth = function() {
+window.logoutOAuth = async function() {
+    try {
+        await fetch('/oauth/logout', { method: 'POST' });
+    } catch { /* ignore */ }
     state.currentUser = null;
     state.oauthToken = null;
     state.oauthCode = null;
